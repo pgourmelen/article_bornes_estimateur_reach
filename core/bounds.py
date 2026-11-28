@@ -62,7 +62,6 @@ def beta_bounds_section3(
     d_arr = np.asarray(d, dtype=np.float64)
     d_lim = d_lim_section3(R, tau)
     u_minus, u_plus = u_plus_minus_section3(d_arr, R, tau)
-    # Theorem 3.1 is valid on (0, min(d_max, d_lim)]; above d_lim, u_plus saturates at 1.
     cdf_low = np.where(np.isnan(u_minus), np.nan, betainc(0.5 * D, 0.5 * Q, u_minus))
     cdf_high = np.where(np.isnan(u_plus), np.nan, betainc(0.5 * D, 0.5 * Q, u_plus))
     return Section3CDFResult(
@@ -103,7 +102,6 @@ def asymptotic_interval_section3(
     eps = 1e-12
     lam_min = float(brentq(f_min, eps, lam_lim, xtol=1e-12, rtol=1e-12))
 
-    # Check if u_-(R) >= t so a root exists in (0, 1].
     if f_max(1.0 - eps) >= 0.0:
         lam_max = float(brentq(f_max, eps, 1.0 - eps, xtol=1e-12, rtol=1e-12))
     else:
@@ -127,6 +125,32 @@ def second_order_interval_section4(
     else:
         lam_plus = float("nan")
     return lam_minus, lam_plus
+
+
+def p_beta_latitude_tail(eta: float, R: float, D: int, Q: int) -> float:
+    """Exact critical-latitude deviation probability P(||y - y_c|| > eta).
+
+    Since ||y - y_c(u, eta_0)|| = 2 * R * sin(|theta - theta_0| / 2) with
+    B = sin^2(theta) ~ Beta(D/2, Q/2) and t_bar = sin^2(theta_0) = D/(D+Q),
+    we have the exact closed-form Beta tail:
+        p_Beta(eta) = 1 - I(sin^2(theta_+); D/2, Q/2) + I(sin^2(theta_-); D/2, Q/2),
+    where theta_+/- = clip(theta_0 +/- 2*arcsin(min(1, eta/(2R))), 0, pi/2).
+    """
+    if eta <= 0.0:
+        return 1.0
+    if eta >= np.sqrt(2.0) * R:
+        return 0.0
+    t_bar = D / (D + Q)
+    theta0 = float(np.arcsin(np.sqrt(t_bar)))
+    dtheta = float(2.0 * np.arcsin(min(1.0, eta / (2.0 * R))))
+    th_lo = max(0.0, theta0 - dtheta)
+    th_hi = min(0.5 * np.pi, theta0 + dtheta)
+
+    # Use beta reflection for the upper tail to avoid catastrophic cancellation near 1:
+    # 1 - I(sin^2(th_hi); D/2, Q/2) = I(cos^2(th_hi); Q/2, D/2)
+    upper_tail = 0.0 if th_hi >= 0.5 * np.pi else float(betainc(0.5 * Q, 0.5 * D, np.cos(th_hi) ** 2))
+    lower_tail = 0.0 if th_lo <= 0.0 else float(betainc(0.5 * D, 0.5 * Q, np.sin(th_lo) ** 2))
+    return float(min(1.0, max(0.0, upper_tail + lower_tail)))
 
 
 def psi_polar_zone(zeta: np.ndarray, Q: int, k: np.ndarray | int) -> np.ndarray:
@@ -159,14 +183,7 @@ def directional_filter_phi(
     kappa_hs2: np.ndarray,
     scale_factor: float,
 ) -> np.ndarray:
-    """Evaluate directional normal tail filter Phi(u; s) (Thm 4.1 or Thm 4.7).
-
-    Parameters
-    ----------
-    scale_factor : float
-        Equals sqrt(1 - t_bar) / (1 - Delta) for Theorem 4.1, or
-        C_med(Delta, t_bar, rho) for Theorem 4.7.
-    """
+    """Evaluate directional normal tail filter Phi(u; s) (Thm 4.1 or Thm 4.7)."""
     diff = np.abs(s - p0_norm)
     phi = np.ones_like(p0_norm, dtype=np.float64)
 
@@ -216,22 +233,37 @@ def refined_bounds_section4(
     kappa_hs2: np.ndarray,
     optimize_delta: bool = True,
     fixed_delta: float | None = None,
+    tail_mode: str = "beta",
 ) -> tuple[np.ndarray, np.ndarray]:
     """Evaluate non-asymptotic bounds of Theorem 4.1 on a distance grid.
 
-    When optimize_delta=True, independently maximizes the lower bound and
-    minimizes the upper bound over delta in (0, d) for each d in d_grid.
+    Parameters
+    ----------
+    tail_mode : {"beta", "chebyshev"}
+        "beta" uses the exact critical-latitude incomplete Beta tail p_Beta((1-Delta)*delta).
+        "chebyshev" uses the algebraic Chebyshev upper bound 2*R^2 / ((1-Delta)^2*(N+2)*delta^2).
     """
     delta_ratio = R / tau
     if delta_ratio >= 1.0:
         raise ValueError(f"Theorem 4.1 requires R < tau, got Delta={delta_ratio}.")
+    if tail_mode not in ("beta", "chebyshev"):
+        raise ValueError(f"tail_mode must be 'beta' or 'chebyshev', got {tail_mode!r}.")
+
     t_bar = D / N
     scale = np.sqrt(1.0 - t_bar) / (1.0 - delta_ratio)
     c_p = 2.0 * (R ** 2) / (((1.0 - delta_ratio) ** 2) * (N + 2))
 
+    def p_tail(dl: float) -> float:
+        if tail_mode == "beta":
+            return p_beta_latitude_tail((1.0 - delta_ratio) * dl, R, D, Q)
+        return min(1.0, c_p / (dl * dl))
+
     d_arr = np.asarray(d_grid, dtype=np.float64)
     cdf_low = np.zeros_like(d_arr)
     cdf_high = np.ones_like(d_arr)
+
+    p0_min = float(np.min(p0_norm))
+    p0_max = float(np.max(p0_norm))
 
     for idx, d in enumerate(d_arr):
         if d <= 0.0:
@@ -240,7 +272,7 @@ def refined_bounds_section4(
             continue
 
         def lower_of_delta(dl: float) -> float:
-            p_dl = c_p / (dl * dl)
+            p_dl = p_tail(dl)
             if p_dl >= 1.0:
                 return 0.0
             L_mean, _ = _eval_L_U_mean(
@@ -249,7 +281,7 @@ def refined_bounds_section4(
             return max(0.0, L_mean - p_dl)
 
         def upper_of_delta(dl: float) -> float:
-            p_dl = c_p / (dl * dl)
+            p_dl = p_tail(dl)
             if p_dl >= 1.0:
                 return 1.0
             _, U_mean = _eval_L_U_mean(
@@ -258,34 +290,51 @@ def refined_bounds_section4(
             return min(1.0, U_mean + p_dl)
 
         if not optimize_delta and fixed_delta is not None:
-            dl = min(fixed_delta, 0.99 * d)
+            dl = min(fixed_delta, 0.999 * d)
             cdf_low[idx] = lower_of_delta(dl)
             cdf_high[idx] = upper_of_delta(dl)
         else:
-            # Coarse log-grid + local refinement for robustness against non-smoothness
-            dl_min = max(1e-6 * R, np.sqrt(c_p) * 1.001)
-            if dl_min < d:
-                grid = np.geomspace(dl_min, 0.99 * d, 25)
-                low_vals = np.array([lower_of_delta(float(g)) for g in grid])
-                best_i = int(np.argmax(low_vals))
-                a = grid[max(0, best_i - 1)]
-                b = grid[min(len(grid) - 1, best_i + 1)]
+            dl_hi = 0.999 * d
+            if tail_mode == "chebyshev":
+                dl_lo = max(1e-6 * R, np.sqrt(c_p) * 1.001)
+                if dl_lo >= dl_hi:
+                    cdf_low[idx] = 0.0
+                    cdf_high[idx] = 1.0
+                    continue
+                grid = np.geomspace(dl_lo, dl_hi, 30)
+            else:
+                # For exact Beta tail, concentrate grid points both globally and near |d - p0|
+                dl_lo = 1e-5 * R
+                pts = [np.geomspace(dl_lo, dl_hi, 30), np.linspace(dl_lo, dl_hi, 25)]
+                for target in (d - p0_max, d - p0_min, p0_min - d, p0_max - d):
+                    if dl_lo < target < dl_hi:
+                        pts.append(np.linspace(max(dl_lo, 0.5 * target), min(dl_hi, 0.999 * target), 15))
+                grid = np.unique(np.concatenate(pts))
+
+            low_vals = np.array([lower_of_delta(float(g)) for g in grid])
+            best_i = int(np.argmax(low_vals))
+            a = float(grid[max(0, best_i - 1)])
+            b = float(grid[min(len(grid) - 1, best_i + 1)])
+            if b > a:
                 res_l = minimize_scalar(
                     lambda x: -lower_of_delta(float(x)), bounds=(a, b), method="bounded"
                 )
                 cdf_low[idx] = max(float(low_vals[best_i]), float(-res_l.fun))
+            else:
+                cdf_low[idx] = float(low_vals[best_i])
 
-                high_vals = np.array([upper_of_delta(float(g)) for g in grid])
-                best_j = int(np.argmin(high_vals))
-                a2 = grid[max(0, best_j - 1)]
-                b2 = grid[min(len(grid) - 1, best_j + 1)]
+            high_vals = np.array([upper_of_delta(float(g)) for g in grid])
+            best_j = int(np.argmin(high_vals))
+            a2 = float(grid[max(0, best_j - 1)])
+            b2 = float(grid[min(len(grid) - 1, best_j + 1)])
+            if b2 > a2:
                 res_u = minimize_scalar(
                     lambda x: upper_of_delta(float(x)), bounds=(a2, b2), method="bounded"
                 )
                 cdf_high[idx] = min(float(high_vals[best_j]), float(res_u.fun))
             else:
-                cdf_low[idx] = 0.0
-                cdf_high[idx] = 1.0
+                cdf_high[idx] = float(high_vals[best_j])
+
     return cdf_low, cdf_high
 
 
@@ -295,11 +344,20 @@ def c_med_section4(delta: float, t_bar: float, R: float, rho: float) -> float:
     return float((np.exp(L_rho * delta * np.sqrt(1.0 - t_bar)) - 1.0) / delta)
 
 
-def p_lat_bound_section4(delta_margin: float, rho: float, R: float, N: int) -> float:
-    """Localized critical-latitude error bound p_lat(delta, rho) (Eq. 27)."""
-    term1 = 4.0 / (rho * rho)
-    term2 = ((1.0 + 2.0 * R / rho) ** 2) / (delta_margin * delta_margin)
-    return float((2.0 * R * R / (N + 2)) * max(term1, term2))
+def p_lat_bound_section4(
+    delta_margin: float,
+    rho: float,
+    R: float,
+    D: int,
+    Q: int,
+    tail_mode: str = "beta",
+) -> float:
+    """Localized critical-latitude error bound p_lat(delta, rho) (Thm 4.7)."""
+    eta_lat = min(0.5 * rho, delta_margin / (1.0 + 2.0 * R / rho))
+    if tail_mode == "beta":
+        return p_beta_latitude_tail(eta_lat, R, D, Q)
+    N = D + Q
+    return float(min(1.0, (2.0 * R * R) / ((N + 2) * eta_lat * eta_lat)))
 
 
 def clifford_pmed_exp_bound(D: int, delta: float) -> float:

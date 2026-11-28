@@ -39,10 +39,15 @@ class ManifoldSpec:
     """
 
     name: str
+    # Ambient space's dimension
     N: int
+    # Manifold's dimension
     D: int
+    # Manifold's codimension
     Q: int
+    # Manifold's reach (feature size)
     reach: float
+    # Chosen reference point (of the manifold)
     p_star: np.ndarray  # shape (N,)
     project: Callable[[np.ndarray], np.ndarray]
     # Maps tangent/normal coordinates u in R^D, eta0 in R^Q to ambient displacement

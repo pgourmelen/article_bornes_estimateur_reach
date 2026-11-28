@@ -7,6 +7,7 @@ import numpy as np
 from core.bounds import (
     asymptotic_interval_section3,
     beta_bounds_section3,
+    p_beta_latitude_tail,
     second_order_interval_section4,
     u_plus_minus_section3,
 )
@@ -221,10 +222,32 @@ def test_worker_invariance() -> None:
     print("[PASS] Exact bit-for-bit invariance between workers=1 and workers=2.")
 
 
+
+
+def test_p_beta_latitude_tail_exactness() -> None:
+    """Verify exact Beta tail p_Beta(eta) against Monte Carlo & Chebyshev upper bound."""
+    rng = np.random.default_rng(31415)
+    for D, Q in [(20, 20), (100, 300), (300, 300)]:
+        N = D + Q
+        R = 1.7
+        t_bar = D / N
+        B = rng.beta(0.5 * D, 0.5 * Q, size=200_000)
+        dist = R * np.sqrt(np.maximum(0.0, 2.0 - 2.0 * (np.sqrt(B * t_bar) + np.sqrt((1.0 - B) * (1.0 - t_bar)))))
+        for eta_frac in (0.05, 0.12, 0.25, 0.50, 1.50):
+            eta = eta_frac * R
+            p_exact = p_beta_latitude_tail(eta, R, D, Q)
+            p_mc = float(np.mean(dist > eta))
+            p_cheb = min(1.0, (2.0 * R * R) / ((N + 2) * eta * eta))
+            assert abs(p_exact - p_mc) < 5e-3, f"MC mismatch: {p_exact} vs {p_mc}"
+            assert p_exact <= p_cheb + 1e-12, f"Chebyshev violated: {p_exact} > {p_cheb}"
+    print("[PASS] Exact Beta latitude tail p_Beta(eta) matches MC and obeys Chebyshev upper bound.")
+
+
 if __name__ == "__main__":
     test_all_manifolds_basic()
     test_ellipsoid_kkt_and_evolute()
     test_grassmann_and_stiefel_tilt_exactness()
     test_bounds_consistency()
+    test_p_beta_latitude_tail_exactness()
     test_worker_invariance()
     print("ALL VERIFICATION TESTS PASSED.")

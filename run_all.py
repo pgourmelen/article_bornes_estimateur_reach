@@ -80,6 +80,13 @@ def run_exp1(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
             d_grid, R, spec.reach, spec.N, spec.D, spec.Q,
             tilt.p0_norm, tilt.sin_theta_max, tilt.tilt_rank, tilt.kappa_hs2,
             optimize_delta=True,
+            tail_mode="beta",
+        )
+        s4_cheb_lo, s4_cheb_hi = refined_bounds_section4(
+            d_grid, R, spec.reach, spec.N, spec.D, spec.Q,
+            tilt.p0_norm, tilt.sin_theta_max, tilt.tilt_rank, tilt.kappa_hs2,
+            optimize_delta=True,
+            tail_mode="chebyshev",
         )
 
         payload[f"{key}_R"] = R
@@ -89,6 +96,8 @@ def run_exp1(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
         payload[f"{key}_s3_high"] = s3.cdf_high
         payload[f"{key}_s4_low"] = s4_lo
         payload[f"{key}_s4_high"] = s4_hi
+        payload[f"{key}_s4_cheb_low"] = s4_cheb_lo
+        payload[f"{key}_s4_cheb_high"] = s4_cheb_hi
         payload[f"{key}_kappa_hs2_mean"] = float(np.mean(tilt.kappa_hs2))
 
     out = results_dir / "exp1_non_asymptotic_cdf.npz"
