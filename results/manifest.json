@@ -1,0 +1,20 @@
+{
+  "environment": {
+    "numpy": "2.5.5",
+    "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3",
+    "scipy": "1.18.1"
+  },
+  "experiments": [
+    "exp1",
+    "exp2",
+    "exp2b",
+    "exp3",
+    "exp4"
+  ],
+  "generated_utc": "2026-12-02T16:05:18.159038+00:00",
+  "git_commit": "e1c767d",
+  "master_seed": 20261127,
+  "profile": "paper",
+  "workers": 16
+}
