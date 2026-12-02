@@ -6,7 +6,20 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import time
+
+# Pourquoi la protection de core/simulate.py n'a pas fonctionné
+# Sur Linux, ProcessPoolExecutor utilise fork par défaut. 
+# Comme run_all.py exécute import numpy as np en tête de fichier, libopenblas.so est déjà chargée et initialisée avec 32 threads dans le processus père avant la création du pool. 
+# Définir os.environ["OPENBLAS_NUM_THREADS"] = "1" dans _worker_init() arrive donc trop tard (OpenBLAS ne lit cette variable qu'une fois au chargement), 
+# et forker un pool OpenBLAS actif provoque précisément ce verrouillage à 100 % CPU avec très peu d'avancement utile.
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 import numpy as np
+from scipy.special import betaincinv
 
 from configs import PROFILES, ProfileConfig
 from core.bounds import (
@@ -27,7 +40,15 @@ from render.figures import render_all_figures
 from render.tables import render_table_quantiles
 
 
-def _mc_quantiles_task(spec, R: float, n_samples: int, seed: int, task_id: str, compute_medial: bool = False, compute_seg: bool = False):
+def _mc_quantiles_task(
+    spec,
+    R: float,
+    n_samples: int,
+    seed: int,
+    task_id: str,
+    compute_medial: bool = False,
+    compute_seg: bool = False,
+):
     res = run_mc_single(
         spec,
         R,
@@ -60,15 +81,21 @@ def run_exp1(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
     delta = 0.55
     specs = {
         "sphere": make_sphere(N=N, D=D, radius=1.0),
-        "ellip_major": make_ellipsoid(N=N, D=D, a_min=0.7, a_max=1.0, pole="major", profile="bimodal"),
-        "ellip_minor": make_ellipsoid(N=N, D=D, a_min=0.7, a_max=1.0, pole="minor", profile="bimodal"),
+        "ellip_major": make_ellipsoid(
+            N=N, D=D, a_min=0.7, a_max=1.0, pole="major", profile="bimodal"
+        ),
+        "ellip_minor": make_ellipsoid(
+            N=N, D=D, a_min=0.7, a_max=1.0, pole="minor", profile="bimodal"
+        ),
     }
 
     payload: dict[str, object] = {"delta": delta, "N": N, "D": D}
     for key, spec in specs.items():
         R = delta * spec.reach
         res = run_mc_single(spec, R, cfg.exp1_mc, master_seed=seed, task_id=f"exp1:{key}")
-        tilt = sample_tangent_invariants(spec, R, cfg.exp1_u_dirs, master_seed=seed, task_id=f"exp1:{key}")
+        tilt = sample_tangent_invariants(
+            spec, R, cfg.exp1_u_dirs, master_seed=seed, task_id=f"exp1:{key}"
+        )
 
         d_min = max(1e-3 * R, float(np.quantile(res.errors, 0.001)) * 0.65)
         d_max = min(0.99 * R, float(np.quantile(res.errors, 0.999)) * 1.35)
@@ -108,6 +135,8 @@ def run_exp1(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
 def run_exp2(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> Path:
     """Exp 2: Second-order contraction across Delta in (0, 1) and all 5 manifolds."""
     deltas = np.array(cfg.exp2_deltas, dtype=np.float64)
+    deltas_dense = np.linspace(float(deltas[0]), float(deltas[-1]), 250)
+
     N_hi, D_hi = cfg.exp2_dims_sphere[-1]
     D_t_hi = cfg.exp2_dims_torus[-1]
     m_st, p_st = cfg.exp2_dims_stiefel[-1]
@@ -116,8 +145,12 @@ def run_exp2(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
     specs = {
         "sphere_hi": make_sphere(N=N_hi, D=D_hi, radius=1.0),
         "torus_hi": make_clifford_torus(D=D_t_hi, radius=1.0),
-        "ellip_major": make_ellipsoid(N=N_hi, D=D_hi, a_min=0.7, a_max=1.0, pole="major", profile="bimodal"),
-        "ellip_minor": make_ellipsoid(N=N_hi, D=D_hi, a_min=0.7, a_max=1.0, pole="minor", profile="bimodal"),
+        "ellip_major": make_ellipsoid(
+            N=N_hi, D=D_hi, a_min=0.7, a_max=1.0, pole="major", profile="bimodal"
+        ),
+        "ellip_minor": make_ellipsoid(
+            N=N_hi, D=D_hi, a_min=0.7, a_max=1.0, pole="minor", profile="bimodal"
+        ),
         "stiefel_hi": make_stiefel(m=m_st, p=p_st),
         "grass_hi": make_grassmann(m=m_gr, p=p_gr),
     }
@@ -136,18 +169,30 @@ def run_exp2(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
 
     results = run_tasks(tasks, workers=workers)
 
-    payload: dict[str, object] = {"deltas": deltas}
+    payload: dict[str, object] = {
+        "deltas": deltas,
+        "deltas_dense": deltas_dense,
+        "sphere_hi_N": N_hi,
+        "sphere_hi_D": D_hi,
+        "torus_hi_D": D_t_hi,
+        "stiefel_hi_m": m_st,
+        "stiefel_hi_p": p_st,
+        "grass_hi_m": m_gr,
+        "grass_hi_p": p_gr,
+    }
     for key, spec in specs.items():
         for stat in ("q05", "q50", "q95"):
             payload[f"{key}_{stat}"] = np.empty(len(deltas), dtype=np.float64)
         payload[f"{key}_tbar"] = spec.t_bar
         payload[f"{key}_reach"] = spec.reach
+        payload[f"{key}_N"] = spec.N
+        payload[f"{key}_D"] = spec.D
 
     for (key, j), res in zip(task_index, results):
         for stat in ("q05", "q50", "q95"):
             payload[f"{key}_{stat}"][j] = res[stat]
 
-    # Theoretical envelopes for t=0.5, Stiefel, Grassmannian
+    # Theoretical envelopes on both MC grid (for table) and dense grid (for clean plotting)
     for label, t_val in [
         ("half", 0.5),
         ("stiefel_hi", specs["stiefel_hi"].t_bar),
@@ -157,18 +202,85 @@ def run_exp2(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
         s3_lmax = np.array([asymptotic_interval_section3(t_val, float(d))[1] for d in deltas])
         s4_l0m = np.array([second_order_interval_section4(t_val, float(d))[0] for d in deltas])
         s4_l0p = np.array([second_order_interval_section4(t_val, float(d))[1] for d in deltas])
+
+        s3_lmin_d = np.array([asymptotic_interval_section3(t_val, float(d))[0] for d in deltas_dense])
+        s3_lmax_d = np.array([asymptotic_interval_section3(t_val, float(d))[1] for d in deltas_dense])
+        s4_l0m_d = np.array([second_order_interval_section4(t_val, float(d))[0] for d in deltas_dense])
+        s4_l0p_d = np.array([second_order_interval_section4(t_val, float(d))[1] for d in deltas_dense])
+
         if label == "half":
             payload["s3_lmin_half"] = s3_lmin
             payload["s3_lmax_half"] = s3_lmax
             payload["s4_l0m_half"] = s4_l0m
             payload["s4_l0p_half"] = s4_l0p
+            payload["s3_lmin_half_dense"] = s3_lmin_d
+            payload["s3_lmax_half_dense"] = s3_lmax_d
+            payload["s4_l0m_half_dense"] = s4_l0m_d
+            payload["s4_l0p_half_dense"] = s4_l0p_d
         else:
             payload[f"{label}_s3_lmin"] = s3_lmin
             payload[f"{label}_s3_lmax"] = s3_lmax
             payload[f"{label}_s4_l0m"] = s4_l0m
             payload[f"{label}_s4_l0p"] = s4_l0p
+            payload[f"{label}_s3_lmin_dense"] = s3_lmin_d
+            payload[f"{label}_s3_lmax_dense"] = s3_lmax_d
+            payload[f"{label}_s4_l0m_dense"] = s4_l0m_d
+            payload[f"{label}_s4_l0p_dense"] = s4_l0p_d
 
     out = results_dir / "exp2_second_order_contraction.npz"
+    np.savez_compressed(out, **payload)
+    return out
+
+
+def run_exp2b(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> Path:
+    """Exp 2b: Dimensional convergence speed across N at fixed small & moderate Delta."""
+    deltas = np.array(cfg.exp2b_deltas, dtype=np.float64)
+    Ns = np.array(cfg.exp2b_Ns, dtype=np.int64)
+
+    tasks = []
+    idx_map = []
+    for d_idx, dlt in enumerate(deltas):
+        for n_idx, N_val in enumerate(Ns):
+            D_val = int(N_val // 2)
+            sp_s = make_sphere(N=int(N_val), D=D_val, radius=1.0)
+            sp_t = make_clifford_torus(D=D_val, radius=1.0)
+            for fam, spec in (("sphere", sp_s), ("torus", sp_t)):
+                R = float(dlt * spec.reach)
+                tasks.append((
+                    _mc_quantiles_task,
+                    (spec, R, cfg.exp2b_mc, seed, f"exp2b:{fam}:d{d_idx}:N{N_val}"),
+                    {},
+                ))
+                idx_map.append((fam, d_idx, n_idx))
+
+    results = run_tasks(tasks, workers=workers)
+
+    # Exact flat-subspace Beta(D/2, D/2) 5% and 95% quantiles for sqrt(B)
+    flat_q05 = np.array([np.sqrt(betaincinv(0.25 * n, 0.25 * n, 0.05)) for n in Ns], dtype=np.float64)
+    flat_q95 = np.array([np.sqrt(betaincinv(0.25 * n, 0.25 * n, 0.95)) for n in Ns], dtype=np.float64)
+
+    payload: dict[str, object] = {
+        "deltas": deltas,
+        "Ns": Ns,
+        "flat_q05": flat_q05,
+        "flat_q95": flat_q95,
+    }
+    for d_idx, dlt in enumerate(deltas):
+        lmin, lmax = asymptotic_interval_section3(0.5, float(dlt))
+        l0m, l0p = second_order_interval_section4(0.5, float(dlt))
+        payload[f"d{d_idx}_s3_lmin"] = lmin
+        payload[f"d{d_idx}_s3_lmax"] = lmax
+        payload[f"d{d_idx}_s4_l0m"] = l0m
+        payload[f"d{d_idx}_s4_l0p"] = l0p
+        for fam in ("sphere", "torus"):
+            for stat in ("q05", "q50", "q95", "std"):
+                payload[f"{fam}_d{d_idx}_{stat}"] = np.empty(len(Ns), dtype=np.float64)
+
+    for (fam, d_idx, n_idx), r in zip(idx_map, results):
+        for stat in ("q05", "q50", "q95", "std"):
+            payload[f"{fam}_d{d_idx}_{stat}"][n_idx] = r[stat]
+
+    out = results_dir / "exp2b_dimensional_convergence.npz"
     np.savez_compressed(out, **payload)
     return out
 
@@ -177,16 +289,11 @@ def run_exp3(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
     """Exp 3: Equal-energy (||p*|| = 1, matched SNR) comparison across geometries."""
     snr_db = np.array(cfg.exp3_snr_db, dtype=np.float64)
     snr_lin = 10.0 ** (snr_db / 10.0)
-    # Signal norm ||p*|| = 1 => noise radius R = 1 / sqrt(SNR)
     R_unit_grid = 1.0 / np.sqrt(snr_lin)
 
     D = cfg.exp3_D
-    # Sphere (N=2D, D, ||p*||=1 => radius=1)
     sp_sphere = make_sphere(N=2 * D, D=D, radius=1.0)
-    # Clifford torus (N=2D, D, ||p*||=1 => radius=1/sqrt(D))
     sp_torus = make_clifford_torus(D=D, radius=1.0 / np.sqrt(D))
-    # Stiefel St(m, p) with m=p so t_bar = (m-1)/(2m) ~ 1/2, or m=2p (t_bar ~ 3/4).
-    # We scale R by ||p*|| = sqrt(p) to preserve exact SNR = ||p*||^2 / R^2!
     p_st = max(8, int(round(np.sqrt(2 * D))))
     m_st = p_st
     sp_stiefel = make_stiefel(m=m_st, p=p_st)
@@ -205,7 +312,7 @@ def run_exp3(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
             idx_map.append((key, j))
 
     results = run_tasks(tasks, workers=workers)
-    payload: dict[str, object] = {"snr_db": snr_db}
+    payload: dict[str, object] = {"snr_db": snr_db, "D_ref": D, "stiefel_p": p_st}
     for key, spec in specs.items():
         for stat in ("q05", "q50", "q95"):
             payload[f"{key}_{stat}"] = np.empty(len(snr_db), dtype=np.float64)
@@ -223,7 +330,6 @@ def run_exp3(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
 
 def run_exp4(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> tuple[Path, Path]:
     """Exp 4a (intermediate regime) and Exp 4b (R >> tau^M spectral frontier)."""
-    # --- 4a: Sphere & Clifford torus on Delta in (0, sqrt(2)) ---
     D_4a = cfg.exp2_dims_torus[-1]
     sp_sphere = make_sphere(N=2 * D_4a, D=D_4a, radius=1.0)
     sp_torus = make_clifford_torus(D=D_4a, radius=1.0)
@@ -242,11 +348,15 @@ def run_exp4(cfg: ProfileConfig, results_dir: Path, seed: int, workers: int) -> 
             idx_a.append((key, j))
 
     res_a = run_tasks(tasks_a, workers=workers)
+    deltas_a_dense = np.linspace(float(deltas_a[0]), float(deltas_a[-1]), 200)
     pay_a: dict[str, object] = {
         "deltas": deltas_a,
+        "deltas_dense": deltas_a_dense,
         "D": D_4a,
         "l0_minus": np.array([second_order_interval_section4(0.5, float(d))[0] for d in deltas_a]),
         "l0_plus": np.array([second_order_interval_section4(0.5, float(d))[1] for d in deltas_a]),
+        "l0_minus_dense": np.array([second_order_interval_section4(0.5, float(d))[0] for d in deltas_a_dense]),
+        "l0_plus_dense": np.array([second_order_interval_section4(0.5, float(d))[1] for d in deltas_a_dense]),
         "torus_pmed_theory": np.array([clifford_pmed_exp_bound(D_4a, float(d)) for d in deltas_a]),
     }
     for key in ("sphere", "torus"):
@@ -327,8 +437,8 @@ def main() -> None:
     parser.add_argument(
         "--experiments",
         nargs="+",
-        choices=("exp1", "exp2", "exp3", "exp4"),
-        default=["exp1", "exp2", "exp3", "exp4"],
+        choices=("exp1", "exp2", "exp2b", "exp3", "exp4"),
+        default=["exp1", "exp2", "exp2b", "exp3", "exp4"],
     )
     parser.add_argument("--results-dir", type=Path, default=Path("results"))
     parser.add_argument("--figures-dir", type=Path, default=Path("figures"))
@@ -346,6 +456,9 @@ def main() -> None:
         if "exp2" in args.experiments:
             print(f"[exp2] Computing second-order contraction sweeps ({cfg.name})...")
             run_exp2(cfg, args.results_dir, args.seed, args.workers)
+        if "exp2b" in args.experiments:
+            print(f"[exp2b] Computing dimensional convergence across N ({cfg.name})...")
+            run_exp2b(cfg, args.results_dir, args.seed, args.workers)
         if "exp3" in args.experiments:
             print(f"[exp3] Computing equal-energy SNR comparison ({cfg.name})...")
             run_exp3(cfg, args.results_dir, args.seed, args.workers)

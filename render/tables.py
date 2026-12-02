@@ -16,9 +16,14 @@ def render_table_quantiles(results_dir: Path, tables_dir: Path) -> Path | None:
     idx = int(np.argmin(np.abs(deltas - 0.5)))
     delta_val = float(deltas[idx])
 
+    m_st, p_st = int(data["stiefel_hi_m"]), int(data["stiefel_hi_p"])
+    m_gr, p_gr = int(data["grass_hi_m"]), int(data["grass_hi_p"])
+    N_sp, D_sp = int(data["sphere_hi_N"]), int(data["sphere_hi_D"])
+    D_t = int(data["torus_hi_D"])
+
     rows = [
         (
-            r"Sphere ($\bar{t}=1/2$)",
+            rf"Sphere $\mathcal{{S}}^{{{D_sp}}} \subset \mathbb{{R}}^{{{N_sp}}}$",
             "sphere_hi",
             0.5,
             data["s3_lmin_half"][idx],
@@ -27,7 +32,7 @@ def render_table_quantiles(results_dir: Path, tables_dir: Path) -> Path | None:
             data["s4_l0p_half"][idx],
         ),
         (
-            r"Clifford torus ($\bar{t}=1/2$)",
+            rf"Clifford torus $(\mathcal{{S}}^1)^{{{D_t}}}$",
             "torus_hi",
             0.5,
             data["s3_lmin_half"][idx],
@@ -54,7 +59,7 @@ def render_table_quantiles(results_dir: Path, tables_dir: Path) -> Path | None:
             data["s4_l0p_half"][idx],
         ),
         (
-            r"Stiefel $\mathrm{St}(m,p)$",
+            rf"Stiefel $\mathrm{{St}}({m_st},{p_st})$",
             "stiefel_hi",
             float(data["stiefel_hi_tbar"]),
             data["stiefel_hi_s3_lmin"][idx],
@@ -63,7 +68,7 @@ def render_table_quantiles(results_dir: Path, tables_dir: Path) -> Path | None:
             data["stiefel_hi_s4_l0p"][idx],
         ),
         (
-            r"Grassmann $\mathrm{Gr}(m,p)$",
+            rf"Grassmann $\mathrm{{Gr}}({m_gr},{p_gr})$",
             "grass_hi",
             float(data["grass_hi_tbar"]),
             data["grass_hi_s3_lmin"][idx],
