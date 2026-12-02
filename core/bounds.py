@@ -154,21 +154,29 @@ def p_beta_latitude_tail(eta: float, R: float, D: int, Q: int) -> float:
 
 
 def psi_polar_zone(zeta: np.ndarray, Q: int, k: np.ndarray | int) -> np.ndarray:
-    """Polar-zone spherical measure Psi_{Q, k}(zeta) (Eq. 14 in Section 4)."""
-    z = np.clip(np.asarray(zeta, dtype=np.float64), 0.0, 1.0)
+    """Polar-zone spherical measure Psi_{Q, k}(zeta) for zeta in [0, +inf]."""
+    z = np.asarray(zeta, dtype=np.float64)
     k_arr = np.broadcast_to(np.asarray(k, dtype=np.int64), z.shape)
-    out = np.empty_like(z, dtype=np.float64)
+    out = np.zeros_like(z, dtype=np.float64)
 
-    mask_zero = k_arr <= 0
-    mask_full = k_arr >= Q
-    mask_mid = (~mask_zero) & (~mask_full)
+    # Whenever zeta > 1 (including +inf), Psi_{Q, k}(zeta) = 0 for all k in {0..Q}.
+    le1 = z <= 1.0
+    if not np.any(le1):
+        return out
 
-    out[mask_zero] = (z[mask_zero] == 0.0).astype(np.float64)
-    out[mask_full] = (z[mask_full] <= 1.0).astype(np.float64)
+    mask_zero = le1 & (k_arr <= 0)
+    mask_full = le1 & (k_arr >= Q)
+    mask_mid = le1 & (k_arr > 0) & (k_arr < Q)
+
+    if np.any(mask_zero):
+        out[mask_zero] = (z[mask_zero] == 0.0).astype(np.float64)
+    if np.any(mask_full):
+        out[mask_full] = 1.0
     if np.any(mask_mid):
         km = k_arr[mask_mid]
         zm = z[mask_mid]
-        out[mask_mid] = betainc(0.5 * (Q - km), 0.5 * km, 1.0 - zm * zm)
+        arg = np.maximum(0.0, 1.0 - zm * zm)
+        out[mask_mid] = betainc(0.5 * (Q - km), 0.5 * km, arg)
     return out
 
 
@@ -185,16 +193,18 @@ def directional_filter_phi(
 ) -> np.ndarray:
     """Evaluate directional normal tail filter Phi(u; s) (Thm 4.1 or Thm 4.7)."""
     diff = np.abs(s - p0_norm)
+    # Convention: whenever s == ||p_0(u)||, zeta = 0 and Phi = 1.
     phi = np.ones_like(p0_norm, dtype=np.float64)
 
     nonzero_diff = diff > 0.0
+    # Convention: whenever k(u) = 0 and s != ||p_0(u)||, zeta = +inf and Phi = 0.
     zero_rank = (tilt_rank <= 0) & nonzero_diff
     phi[zero_rank] = 0.0
 
     active = (tilt_rank > 0) & nonzero_diff
     if np.any(active):
         denom_beta = R * scale_factor * sin_theta_max[active]
-        zeta = np.where(denom_beta > 0.0, np.minimum(1.0, diff[active] / denom_beta), 1.0)
+        zeta = np.where(denom_beta > 0.0, diff[active] / denom_beta, np.inf)
         psi_val = psi_polar_zone(zeta, Q, tilt_rank[active])
         markov_val = (R * scale_factor) ** 2 * kappa_hs2[active] / (diff[active] ** 2)
         phi[active] = np.minimum(1.0, np.minimum(psi_val, markov_val))
